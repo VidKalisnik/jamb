@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Jamb</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <div id="header">
+        <div style="display: flex; flex-direction: column">
+          <h1>Jamb</h1>
+          <div id="total-score" class="total-score">Total: 0</div>
+        </div>
+        <button id="reset" class="button secondary">Reset</button>
+      </div>
+
+      <div id="controls">
+        <button id="roll" class="button primary">Roll</button>
+        <div id="roll-count">Roll: 0</div>
+        <!-- Dev toggle to allow forcing scores from frontend for testing -->
+        <button id="dev-toggle" class="button secondary" style="margin-left: 12px">Dev: OFF</button>
+      </div>
+
+      <div id="dice"></div>
+
+      <div id="scorecards"></div>
+
+      <div id="scorecard-totals"></div>
+
+      <!-- Score history for debugging: shows each scored event -->
+      <div id="history" style="margin-top: 20px">
+        <h3>Score History</h3>
+        <div id="history-list">No scores yet</div>
+      </div>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>
