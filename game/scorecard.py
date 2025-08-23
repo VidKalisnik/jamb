@@ -11,6 +11,9 @@ class Scorecard:
         self.sum2 = None
         self.sum3 = None
 
+        self.completed = False
+
+
     def score(self, category: str, dice: Dice) -> int:
         """Compute (but do not store) the score for a category given dice."""
         if category not in self.categories:
@@ -25,6 +28,10 @@ class Scorecard:
         value = self.categories[category].fill(dice)
         dice.reset()
         self._update_sums()
+
+        if all(cat.value is not None for cat in self.categories.values()):
+            self.completed = True
+
         return value
 
     def get_value(self, category: str) -> Optional[int]:

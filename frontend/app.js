@@ -6,8 +6,46 @@ let lastState = null;
 let lastAllowed = null;
 let lastPreview = null;
 
-// history of scoring actions for debugging
-let scoreHistory = [];
+// show non-modal error messages in a banner at the top of the page
+function showError(msg, ttl = 5000) {
+  if (!msg) return;
+  let banner = document.getElementById("error-banner");
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "error-banner";
+    // minimal inline styling so no HTML change required
+    banner.style.cssText = "position:fixed;top:0;left:0;right:0;padding:8px;background:#ffdddd;color:#900;text-align:center;z-index:1000;font-weight:600;";
+    document.body.appendChild(banner);
+  }
+  // make banner visible and set message
+  banner.style.display = "block";
+  banner.textContent = msg;
+  // clear any previous timeout
+  if (banner._timeout) {
+    clearTimeout(banner._timeout);
+    banner._timeout = null;
+  }
+  // auto-hide after ttl ms — fully hide element (display:none)
+  banner._timeout = setTimeout(() => {
+    banner.textContent = "";
+    banner.style.display = "none";
+    banner._timeout = null;
+  }, ttl);
+}
+
+function clearError() {
+  const b = document.getElementById("error-banner");
+  if (b) {
+    if (b._timeout) {
+      clearTimeout(b._timeout);
+      b._timeout = null;
+    }
+    b.textContent = "";
+    b.style.display = "none";
+  }
+}
+
+// history now comes from backend action_history
 
 // Compute concrete keep positions (boolean array) from current dice and keptCounts.
 function computeKeepPositions(dice, keptCounts) {
@@ -26,8 +64,6 @@ async function reset() {
   await fetch("/api/reset", { method: "POST" });
   // clear value-based keeps as well
   keptCounts = [0, 0, 0, 0, 0, 0, 0];
-  // clear score history
-  scoreHistory = [];
   await refresh();
 }
 
@@ -39,6 +75,18 @@ async function roll() {
     body: JSON.stringify({ keep: computeKeepPositions(lastState ? lastState.dice : [], keptCounts) }),
   });
   const data = await res.json();
+  // If backend reports an error, show it in the banner but still refresh so action_history (including invalid attempts) appears immediately
+  if (data.error) {
+    showError(data.error);
+    await refresh();
+    return;
+  }
+  // If backend accepted the request but marked it invalid, notify in-banner and refresh so history updates immediately
+  if (data.info && data.info.invalid_action) {
+    showError(`Invalid action: ${data.info.invalid_action}`);
+    await refresh();
+    return;
+  }
   // keepCounts persist across rerolls (we remember values, not positions)
   await refresh();
 }
@@ -66,7 +114,10 @@ function onSelectChoose(category) {
     body: JSON.stringify({ category }),
   })
     .then((r) => r.json())
-    .then(refresh);
+    .then((data) => {
+      if (data.error) showError(data.error);
+      refresh();
+    });
 }
 
 async function score(scorecard, category) {
@@ -76,23 +127,24 @@ async function score(scorecard, category) {
     body: JSON.stringify({ scorecard, category }),
   });
   const data = await res.json();
+  // If backend reports an error, show it in the banner and refresh so action_history (including invalid attempts) appears immediately
   if (data.error) {
-    alert(data.error);
+    showError(data.error);
+    await refresh();
     return;
   }
 
-  // append to history: capture dice at moment of scoring (from lastState), the scorecard/category and points
-  try {
-    const diceSnapshot = lastState ? lastState.dice.slice() : [];
-    const rollCount = lastState ? lastState.roll_count : null;
-    const points = data.scored || 0;
-    scoreHistory.push({ when: Date.now(), rollCount, dice: diceSnapshot, scorecard, category, points });
-  } catch (e) {
-    console.error("Failed to record history", e);
+  // If backend accepted the request but marked it invalid (info.invalid_action), do not clear keeps
+  if (data.info && data.info.invalid_action) {
+    // show invalid reason non-modally
+    showError(`Invalid action: ${data.info.invalid_action}`);
+    await refresh();
+    return;
   }
 
-  // Clear any remembered value-based keeps when a score is applied
+  // Clear any remembered value-based keeps when a score is applied successfully
   keptCounts = [0, 0, 0, 0, 0, 0, 0];
+  clearError();
   await refresh();
 }
 
@@ -239,12 +291,11 @@ function renderScorecards(state) {
       row.appendChild(n);
       row.appendChild(v);
 
-      if (allowedNow) {
-        row.onclick = () => score(name, cat);
-      } else if (devMode) {
-        // in dev mode allow clicking any unscored category to attempt scoring (backend will still enforce)
-        row.className = classes.join(" ") + " dev-override";
-        row.onclick = () => score(name, cat);
+      // Always allow attempting to score unscored categories — frontend will send the action regardless
+      row.onclick = () => score(name, cat);
+      if (!allowedNow) {
+        // visually mark as an attempted-but-not-allowed action
+        row.className = classes.join(" ") + " attempted";
       }
 
       // For choose scorecard during first roll show a small choose button next to each category
@@ -321,23 +372,35 @@ function renderScorecards(state) {
     totalsDiv.appendChild(box);
   }
 
-  // render score history below
+  // render action history below (coming from backend)
   const historyDiv = document.getElementById("history-list");
   historyDiv.innerHTML = "";
-  if (scoreHistory.length === 0) {
-    historyDiv.textContent = "No scores yet";
+  const history = state.action_history || [];
+  if (history.length === 0) {
+    historyDiv.textContent = "No actions yet";
   } else {
     const ul = document.createElement("ul");
-    for (const item of scoreHistory) {
+    for (const item of history.slice().reverse()) {
       const li = document.createElement("li");
-      const date = new Date(item.when).toLocaleTimeString();
-      li.textContent = `${date} — Roll ${item.rollCount}: [${item.dice.join(", ")}] -> ${item.scorecard}/${
-        item.category
-      } = ${item.points} pts`;
+      const date = new Date(item.when || Date.now()).toLocaleTimeString();
+      // show both int action and decoded components
+      const comp = item.components || {};
+      li.textContent = `${date} — action ${item.action}: type=${comp.action_type}, dice=[${(comp.dice_keep || []).join(
+        ","
+      )}], sc=${comp.scorecard_idx}, cat=${comp.category_idx}`;
+      if (item.info && item.info.invalid_action) {
+        li.textContent += ` — INVALID: ${item.info.invalid_action}`;
+      } else if (item.reward !== undefined) {
+        li.textContent += ` — reward=${item.reward}`;
+      }
       ul.appendChild(li);
     }
     historyDiv.appendChild(ul);
   }
+
+  // show observation JSON
+  const obsEl = document.getElementById("obs-json");
+  obsEl.textContent = formatObservation(state.observation);
 }
 
 function render(state) {
@@ -364,3 +427,25 @@ window.addEventListener("load", () => {
 });
 
 refresh();
+
+function formatObservation(obs) {
+  if (!obs) return "-";
+  // Handle known keys: dice_count (1D), roll_count (scalar), scorecards (2D), choose_locked
+  const parts = [];
+  if (obs.choose_locked !== undefined) parts.push(`choose_locked: ${obs.choose_locked}`);
+  if (obs.dice_count !== undefined) parts.push(`dice_count: ${JSON.stringify(obs.dice_count)}`);
+  if (obs.roll_count !== undefined) parts.push(`roll_count: ${obs.roll_count}`);
+  if (obs.scorecards !== undefined) {
+    // scorecards may be a 2D array; render each row inline on its own line for readability
+    try {
+      const rows = obs.scorecards.map((r) => JSON.stringify(r));
+      parts.push(`scorecards:`);
+      for (const row of rows) {
+        parts.push(`  ${row}`);
+      }
+    } catch (e) {
+      parts.push(`scorecards: ${JSON.stringify(obs.scorecards)}`);
+    }
+  }
+  return parts.join("\n");
+}
