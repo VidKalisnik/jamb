@@ -1,4 +1,25 @@
-const api = (path) => fetch(path).then((r) => r.json());
+const api = async (path) => {
+  try {
+    const r = await fetch(path);
+    const text = await r.text();
+    // try to parse JSON; if parsing fails, return empty object and show error
+    try {
+      const data = text ? JSON.parse(text) : {};
+      if (!r.ok) {
+        // attach status text if present
+        if (data && data.error) showError(data.error);
+        else showError(`${path} returned ${r.status}`);
+      }
+      return data;
+    } catch (e) {
+      showError(`Invalid JSON from ${path}`);
+      return {};
+    }
+  } catch (e) {
+    showError(`Network error: ${e.message}`);
+    return {};
+  }
+};
 
 // keptCounts[v] = how many dice of face value v the user has chosen to keep (index 1..6)
 let keptCounts = [0, 0, 0, 0, 0, 0, 0];
@@ -14,7 +35,8 @@ function showError(msg, ttl = 5000) {
     banner = document.createElement("div");
     banner.id = "error-banner";
     // minimal inline styling so no HTML change required
-    banner.style.cssText = "position:fixed;top:0;left:0;right:0;padding:8px;background:#ffdddd;color:#900;text-align:center;z-index:1000;font-weight:600;";
+    banner.style.cssText =
+      "position:fixed;top:0;left:0;right:0;padding:8px;background:#ffdddd;color:#900;text-align:center;z-index:1000;font-weight:600;";
     document.body.appendChild(banner);
   }
   // make banner visible and set message
@@ -159,7 +181,17 @@ async function fetchPreview() {
 }
 
 async function refresh() {
-  const state = await api("/api/state");
+  let state = {};
+  try {
+    state = await api("/api/state");
+  } catch (e) {
+    showError(`Failed to fetch state: ${e.message}`);
+    state = {};
+  }
+  // prefer the freshly fetched state, fall back to lastState so UI doesn't blank
+  if (!state || Object.keys(state).length === 0) {
+    state = lastState || {};
+  }
   lastState = state;
   await fetchAllowed();
   await fetchPreview();
@@ -168,6 +200,164 @@ async function refresh() {
     keptCounts = [0, 0, 0, 0, 0, 0, 0];
   }
   render(state);
+
+  // also fetch model prediction and show it
+  try {
+    const pred = await api("/api/predict");
+    const el = document.getElementById("model-predict-json");
+    if (el) {
+      if (pred && pred.prediction) el.textContent = JSON.stringify(pred.prediction, null, 2);
+      else el.textContent = "-";
+    }
+    // apply model suggestion visually
+    applyModelSuggestion(pred && pred.prediction ? pred.prediction : null);
+  } catch (e) {
+    // ignore model prediction errors but show a small note
+    const el = document.getElementById("model-predict-json");
+    if (el) el.textContent = `Error fetching model prediction: ${e.message}`;
+    applyModelSuggestion(null);
+  }
+}
+
+// Clear any previous model suggestion highlights
+function clearModelSuggestions() {
+  // clear dice suggestions
+  const diceEls = document.querySelectorAll("#dice .die");
+  diceEls.forEach((d) => d.classList.remove("suggested"));
+  // clear scorecard suggestions
+  const rows = document.querySelectorAll("#scorecards .score");
+  rows.forEach((r) => r.classList.remove("model-suggest"));
+  // clear textual suggestion in the model-prediction area
+  const textEl = document.getElementById("model-suggest-text");
+  if (textEl) textEl.textContent = "";
+  // clear the top-of-page model suggestion
+  const topEl = document.getElementById("model-suggestion-top");
+  if (topEl) topEl.textContent = "";
+}
+
+// Apply model prediction to the UI: highlight dice and score/category rows and show a short message
+function applyModelSuggestion(pred) {
+  clearModelSuggestions();
+  if (!pred) return;
+  const decoded = pred.decoded || {};
+  const action_array = pred.action_array || pred.action || null;
+  // derive dice bits: prefer explicit dice_keep, then decoded, then derive from action_array[1]
+  let dice_bits = null;
+  if (Array.isArray(pred.dice_keep)) dice_bits = pred.dice_keep;
+  else if (Array.isArray(decoded.dice_keep)) dice_bits = decoded.dice_keep;
+  else if (Array.isArray(action_array) && action_array.length >= 2) {
+    const idx = parseInt(action_array[1]);
+    dice_bits = [];
+    for (let i = 0; i < 5; i++) dice_bits.push((idx >> i) & 1 ? 1 : 0);
+  }
+
+  // helper to decode scorecat index into scorecard and category names using frontend constants
+  function decodeScorecat(scorecat_index) {
+    const numCats = CATEGORY_ORDER.length;
+    const sc_idx = Math.floor(scorecat_index / numCats);
+    const cat_idx = scorecat_index % numCats;
+    const sc_name = SCORECARD_ORDER[sc_idx] || null;
+    const cat_name = CATEGORY_ORDER[cat_idx] || null;
+    return { scorecard_idx: sc_idx, category_idx: cat_idx, scorecard_name: sc_name, category_name: cat_name };
+  }
+
+  let suggestionText = "";
+  const atype =
+    decoded && typeof decoded.action_type === "number"
+      ? decoded.action_type
+      : action_array && action_array.length > 0
+      ? parseInt(action_array[0])
+      : null;
+
+  if (atype === 0) {
+    suggestionText = "Model suggests: ROLL";
+    if (Array.isArray(dice_bits)) {
+      const diceEls = document.querySelectorAll("#dice .die");
+      for (let i = 0; i < diceEls.length && i < dice_bits.length; i++) {
+        if (dice_bits[i]) diceEls[i].classList.add("suggested");
+      }
+      const vals = [];
+      const diceVals = lastState ? lastState.dice : [];
+      for (let i = 0; i < (dice_bits.length || 0); i++) {
+        if (dice_bits[i]) vals.push(`${i + 1}:${diceVals[i] || "-"}`);
+      }
+      if (vals.length) suggestionText += ` — keep dice ${vals.join(", ")}`;
+    }
+  } else if (atype === 1) {
+    suggestionText = "Model suggests: CHOOSE";
+    let sc_name = decoded.scorecard_name || null;
+    let cat_name = decoded.category_name || null;
+    if ((!sc_name || !cat_name) && Array.isArray(action_array) && action_array.length > 2) {
+      const sc = decodeScorecat(parseInt(action_array[2]));
+      sc_name = sc_name || sc.scorecard_name;
+      cat_name = cat_name || sc.category_name;
+    }
+    if (sc_name && cat_name) {
+      suggestionText += ` — choose '${cat_name}' on '${sc_name}'`;
+      highlightScorecardCategory(sc_name, cat_name);
+    }
+  } else if (atype === 2) {
+    suggestionText = "Model suggests: SCORE";
+    let sc_name = decoded.scorecard_name || null;
+    let cat_name = decoded.category_name || null;
+    if ((!sc_name || !cat_name) && Array.isArray(action_array) && action_array.length > 2) {
+      const sc = decodeScorecat(parseInt(action_array[2]));
+      sc_name = sc_name || sc.scorecard_name;
+      cat_name = cat_name || sc.category_name;
+    }
+    if (sc_name && cat_name) {
+      suggestionText += ` — score '${cat_name}' on '${sc_name}'`;
+      highlightScorecardCategory(sc_name, cat_name);
+    }
+  } else {
+    suggestionText = "Model suggests: (unknown)";
+  }
+
+  // Set the top-of-page suggestion so it's visible immediately
+  const topContainer = document.getElementById("model-suggestion-top");
+  if (topContainer) topContainer.textContent = suggestionText;
+
+  // Also show textual suggestion above the model JSON (legacy placement)
+  let container = document.getElementById("model-prediction");
+  if (container) {
+    let txt = document.getElementById("model-suggest-text");
+    if (!txt) {
+      txt = document.createElement("div");
+      txt.id = "model-suggest-text";
+      txt.style.fontWeight = "700";
+      txt.style.marginBottom = "6px";
+      container.insertBefore(txt, container.firstChild.nextSibling);
+    }
+    txt.textContent = suggestionText;
+  }
+}
+
+function highlightScorecardCategory(scorecardName, categoryName) {
+  if (!scorecardName || !categoryName) return;
+  // find scorecard div by title
+  const scDivs = document.querySelectorAll("#scorecards .scorecard");
+  for (const scDiv of scDivs) {
+    const title = scDiv.querySelector(".title");
+    if (!title) continue;
+    const name = title.textContent.trim().toLowerCase();
+    if (name === scorecardName.toLowerCase()) {
+      // find the category row
+      const rows = scDiv.querySelectorAll(".score");
+      for (const row of rows) {
+        const nameDiv = row.querySelector(".name");
+        if (!nameDiv) continue;
+        // category text is the first text node in nameDiv
+        const firstNode = nameDiv.childNodes[0];
+        const catText = firstNode ? String(firstNode.nodeValue || "").trim() : "";
+        if (catText === categoryName) {
+          row.classList.add("model-suggest");
+          // ensure visibility (scroll into view if needed)
+          // row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          return;
+        }
+      }
+    }
+  }
 }
 
 // Hard-coded category order matching game/categories.py
@@ -401,11 +591,126 @@ function renderScorecards(state) {
   // show observation JSON
   const obsEl = document.getElementById("obs-json");
   obsEl.textContent = formatObservation(state.observation);
+
+  // show action masks if present
+  const masksEl = document.getElementById("masks-json");
+  if (state.action_masks !== undefined) {
+    masksEl.textContent = formatMasks(state.action_masks, state.action_space);
+  } else {
+    masksEl.textContent = "-";
+  }
 }
 
+// Add missing render function used throughout the app
 function render(state) {
   renderDice(state);
   renderScorecards(state);
+  // ensure observation and masks are always updated even if renderScorecards doesn't
+  const obsEl = document.getElementById("obs-json");
+  if (obsEl) obsEl.textContent = formatObservation(state.observation);
+  const masksEl = document.getElementById("masks-json");
+  if (masksEl) {
+    masksEl.textContent = state.action_masks !== undefined ? formatMasks(state.action_masks, state.action_space) : "-";
+  }
+  // model selector populate
+  try {
+    const ms = document.getElementById("model-select");
+    if (ms) {
+      const models = state.models || [];
+      ms.innerHTML = "";
+      const emptyOpt = document.createElement("option");
+      emptyOpt.value = "";
+      emptyOpt.textContent = "-- none --";
+      ms.appendChild(emptyOpt);
+      for (const m of models) {
+        const o = document.createElement("option");
+        o.value = m;
+        o.textContent = m;
+        if (state.selected_model && state.selected_model === m) o.selected = true;
+        ms.appendChild(o);
+      }
+    }
+  } catch (e) {
+    console.error("Failed to populate models", e);
+  }
+}
+
+function formatMasks(masks, action_space) {
+  if (!masks) return "-";
+  try {
+    // expect list-like masks
+    const lines = [];
+    lines.push(`Action space: ${JSON.stringify(action_space)}`);
+    // action_type
+    if (masks[0]) {
+      const at = Array.from(masks[0]).map((v, i) => `${i}:${v ? "OK" : "NO"}`);
+      lines.push(`action_type: ${at.join(" | ")}`);
+    }
+    // dice_keep (show counts of allowed keeps and a compact hex-like bit summary)
+    if (masks[1]) {
+      const arr = Array.from(masks[1]);
+      const allowedCount = arr.filter(Boolean).length;
+      // produce short binary slices grouped by 4 for readability
+      const bits = arr.map((b) => (b ? "1" : "0")).join("");
+      const grouped = bits.match(/.{1,4}/g) || [bits];
+      lines.push(`dice_keep: allowed=${allowedCount}/${arr.length} bits=${grouped.join(" ")}`);
+    }
+    // scorecat mask: render per-scorecard summary
+    if (masks[2]) {
+      const arr = Array.from(masks[2]);
+      const perCard = [];
+      const perCardLen = action_space ? action_space[2] / action_space[1] || arr.length : null;
+      // We know scorecat length = num_scorecards * num_categories; try to split into 4 lines if possible
+      const n = arr.length;
+      const cols = 4; // display as 4 groups (one per scorecard)
+      const per = Math.ceil(n / cols);
+      for (let i = 0; i < cols; i++) {
+        const slice = arr.slice(i * per, i * per + per);
+        const allowed = slice.filter(Boolean).length;
+        perCard.push(`card${i}: ${allowed}/${slice.length}`);
+      }
+      lines.push(`scorecat: ${perCard.join(" | ")}`);
+    }
+    return lines.join("\n");
+  } catch (e) {
+    return JSON.stringify(masks);
+  }
+}
+
+function formatObservation(obs) {
+  if (!obs) return "-";
+  // Handle known keys: dice_count (1D), roll_count (scalar), scorecards (2D), choose_locked, possible_scores
+  const parts = [];
+  if (obs.choose_locked !== undefined) parts.push(`choose_locked: ${obs.choose_locked}`);
+  if (obs.dice_count !== undefined) parts.push(`dice_count: ${JSON.stringify(obs.dice_count)}`);
+  if (obs.roll_count !== undefined) parts.push(`roll_count: ${obs.roll_count}`);
+  if (obs.scorecards !== undefined) {
+    // scorecards may be a 2D array; render each row inline on its own line for readability
+    parts.push(`scorecards:`);
+    try {
+      const rows = obs.scorecards.map((r) => JSON.stringify(r));
+      for (const row of rows) {
+        parts.push(`  ${row}`);
+      }
+    } catch (e) {
+      parts.push(`scorecards: ${JSON.stringify(obs.scorecards)}`);
+    }
+  }
+
+  // Render possible_scores (if present) similar to scorecards so frontend shows computed per-category values
+  if (obs.possible_scores !== undefined) {
+    parts.push(`possible_scores:`);
+    try {
+      const rows = obs.possible_scores.map((r) => JSON.stringify(r));
+      for (const row of rows) {
+        parts.push(`  ${row}`);
+      }
+    } catch (e) {
+      parts.push(`possible_scores: ${JSON.stringify(obs.possible_scores)}`);
+    }
+  }
+
+  return parts.join("\n");
 }
 
 document.getElementById("reset").onclick = reset;
@@ -424,28 +729,27 @@ window.addEventListener("load", () => {
       render(lastState);
     };
   }
+
+  // Wire model selector
+  const modelSelect = document.getElementById("model-select");
+  const modelBtn = document.getElementById("model-select-btn");
+  if (modelSelect && modelBtn) {
+    modelBtn.onclick = async () => {
+      const name = modelSelect.value;
+      if (!name) return;
+      const res = await fetch("/api/models/select", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      const data = await res.json();
+      if (data.error) {
+        showError(data.error);
+      } else {
+        await refresh();
+      }
+    };
+  }
 });
 
 refresh();
-
-function formatObservation(obs) {
-  if (!obs) return "-";
-  // Handle known keys: dice_count (1D), roll_count (scalar), scorecards (2D), choose_locked
-  const parts = [];
-  if (obs.choose_locked !== undefined) parts.push(`choose_locked: ${obs.choose_locked}`);
-  if (obs.dice_count !== undefined) parts.push(`dice_count: ${JSON.stringify(obs.dice_count)}`);
-  if (obs.roll_count !== undefined) parts.push(`roll_count: ${obs.roll_count}`);
-  if (obs.scorecards !== undefined) {
-    // scorecards may be a 2D array; render each row inline on its own line for readability
-    try {
-      const rows = obs.scorecards.map((r) => JSON.stringify(r));
-      parts.push(`scorecards:`);
-      for (const row of rows) {
-        parts.push(`  ${row}`);
-      }
-    } catch (e) {
-      parts.push(`scorecards: ${JSON.stringify(obs.scorecards)}`);
-    }
-  }
-  return parts.join("\n");
-}

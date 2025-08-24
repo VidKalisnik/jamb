@@ -27,6 +27,15 @@ class Jamb:
         }
 
     def roll(self, keep=None):
+
+        #dont allow roll if only choose categories are left to score
+        if all(sc.completed for name, sc in self.scorecards.items() if name != 'choose') and self.scorecards["choose"]._chosen is None:
+            choose_sc = self.scorecards.get('choose')
+            if choose_sc and choose_sc.completed:
+                raise ValueError("All scorecards are completed; cannot roll")
+            elif choose_sc and not choose_sc.completed:
+                raise ValueError("Rolling is disabled because only 'choose' scorecard remains to be scored")
+
         return self.dice.roll(keep)
     
     def score(self, category: str, scorecard_type: str) -> int:

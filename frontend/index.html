@@ -15,11 +15,23 @@
         <button id="reset" class="button secondary">Reset</button>
       </div>
 
+      <!-- Model suggestion displayed at top of page -->
+      <div id="model-suggestion-top" style="margin-top: 8px; font-weight: 700"></div>
+
       <div id="controls">
         <button id="roll" class="button primary">Roll</button>
         <div id="roll-count">Roll: 0</div>
         <!-- Dev toggle to allow forcing scores from frontend for testing -->
         <button id="dev-toggle" class="button secondary" style="margin-left: 12px">Dev: OFF</button>
+      </div>
+
+      <!-- Model selector -->
+      <div id="model-section" style="margin-top: 12px">
+        <label
+          >Model:
+          <select id="model-select"></select
+        ></label>
+        <button id="model-select-btn" class="button secondary" style="margin-left: 8px">Select</button>
       </div>
 
       <div id="dice"></div>
@@ -32,6 +44,18 @@
       <div id="observation" style="margin-top: 20px">
         <h3>Observation</h3>
         <pre id="obs-json">-</pre>
+      </div>
+
+      <!-- Action Masks (from env) -->
+      <div id="action-masks" style="margin-top: 10px">
+        <h3>Action Masks</h3>
+        <pre id="masks-json">-</pre>
+      </div>
+
+      <!-- Model Prediction -->
+      <div id="model-prediction" style="margin-top: 10px">
+        <h3>Model Prediction</h3>
+        <pre id="model-predict-json">-</pre>
       </div>
 
       <!-- Action history for debugging: shows each action (int + decoded) -->
